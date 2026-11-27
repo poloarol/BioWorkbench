@@ -1,7 +1,9 @@
-import matplotlib.pyplot as plt
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import scanpy as sc
+from scipy import sparse
 
 from src.utils import MODALITIES, qc_metric_availability
 
@@ -12,7 +14,15 @@ _REPORT_COLUMNS = [
 ]
 
 
-def _record_step(report, step, action, before, after, n_flagged=0, note=""):
+def _record_step(
+    report: list[dict[str, Any]],
+    step: str,
+    action: str,
+    before: tuple[int, int],
+    after: sc.AnnData,
+    n_flagged: int = 0,
+    note: str = "",
+) -> None:
     """Append counts for one step; `action` is removed, flagged or skipped."""
     report.append({
         "step": step,
@@ -26,29 +36,16 @@ def _record_step(report, step, action, before, after, n_flagged=0, note=""):
     })
 
 
-def _count_true(adata, column):
+def _count_true(adata: sc.AnnData, column: str) -> int:
+    """Return the number of true values in a boolean observation column."""
     if column not in adata.obs.columns:
         return 0
     return int(adata.obs[column].fillna(False).astype(bool).sum())
 
 
 def _filter_cells(adata: sc.AnnData, min_genes: int = 200) -> sc.AnnData:
-    """
-    Filter cells in an AnnData object based on quality control metrics.
-
-    Parameters:
-    - adata: sc.AnnData
-        The AnnData object to filter.
-    - min_genes: int, optional
-        Minimum number of genes expressed in a cell to keep it. Default is 200.
-
-    Returns:
-    - filtered_adata: sc.AnnData
-        The filtered AnnData object.
-    """
-    
-    # Filter cells based on the specified criteria
-    cell_subset, number_per_cell = sc.pp.filter_cells(
+    """Keep observations expressing at least ``min_genes`` genes."""
+    cell_subset, _ = sc.pp.filter_cells(
         adata,
         min_genes=min_genes,
         inplace=False
@@ -57,22 +54,8 @@ def _filter_cells(adata: sc.AnnData, min_genes: int = 200) -> sc.AnnData:
     return adata[cell_subset, :].copy()
 
 def _filter_genes(adata: sc.AnnData, min_cells: int = 3) -> sc.AnnData:
-    """
-    Filter genes in an AnnData object based on quality control metrics.
-
-    Parameters:
-    - adata: sc.AnnData
-        The AnnData object to filter.
-    - min_cells: int, optional
-        Minimum number of cells expressing a gene to keep it. Default is 3.
-
-    Returns:
-    - filtered_adata: sc.AnnData
-        The filtered AnnData object.
-    """
-
-
-    gene_subset, number_per_gene = sc.pp.filter_genes(
+    """Keep genes expressed in at least ``min_cells`` observations."""
+    gene_subset, _ = sc.pp.filter_genes(
         adata,
         min_cells=min_cells,
         inplace=False
@@ -81,63 +64,21 @@ def _filter_genes(adata: sc.AnnData, min_cells: int = 3) -> sc.AnnData:
     return adata[:, gene_subset].copy()
 
 
-def _filter_mitochondrial_genes(adata: sc.AnnData, max_mt_percentage: float = 20) -> sc.AnnData:
-    """
-    Filter cells in an AnnData object based on the fraction of mitochondrial genes.
-
-    Parameters:
-    - adata: sc.AnnData
-        The AnnData object to filter.
-    - max_mt_percentage: float, optional
-        Maximum percentage of mitochondrial genes allowed in a cell. Default is 20%.
-
-    Returns:
-    - filtered_adata: sc.AnnData
-        The filtered AnnData object.
-    """
-    
-    # Filter cells based on the specified criteria
-    filtered_adata = adata[adata.obs["pct_counts_mt"] < max_mt_percentage].copy()
-    
-    return filtered_adata
+def _filter_mitochondrial_genes(
+    adata: sc.AnnData, max_mt_percentage: float = 20
+) -> sc.AnnData:
+    """Keep observations below the mitochondrial percentage threshold."""
+    return adata[adata.obs["pct_counts_mt"] < max_mt_percentage].copy()
 
 
 def _identify_doublets(adata: sc.AnnData, expected_doublet_rate: float = 0.05) -> sc.AnnData:
-    """
-    Identify potential doublets in an AnnData object using Scrublet.
-
-    Parameters:
-    - adata: sc.AnnData
-        The AnnData object to analyze.
-    - expected_doublet_rate: float, optional
-        Expected doublet rate in the dataset. Default is 0.1 (10%).
-
-    Returns:
-    - adata_with_doublets: sc.AnnData
-        The AnnData object with an additional column indicating potential doublets.
-    """
-    
+    """Flag potential doublets in place using Scrublet."""
     sc.pp.scrublet(adata, expected_doublet_rate=expected_doublet_rate)
-    
     return adata
 
 def _identify_blanks(adata: sc.AnnData, max_blank_percentage: float = 5) -> sc.AnnData:
-    """
-    Identify potential blank droplets in an AnnData object based on the fraction of blank counts.
-
-    Parameters:
-    - adata: sc.AnnData
-        The AnnData object to analyze.
-    - max_blank_percentage: float, optional
-        Maximum percentage of blank counts allowed in a cell. Default is 5%.
-
-    Returns:
-    - filtered_adata: sc.AnnData
-        The filtered AnnData object.
-    """
-
-    # Filter cells based on the specified criteria
-    adata.obs['is_blank'] = adata.obs["pct_counts_blank"] > max_blank_percentage
+    """Flag observations exceeding the MERFISH blank-probe threshold."""
+    adata.obs["is_blank"] = adata.obs["pct_counts_blank"] > max_blank_percentage
     return adata
 
 
@@ -152,8 +93,8 @@ THRESHOLD_RANGES = {
 }
 
 
-def validate_filter_thresholds(**thresholds):
-    """Return a list of error messages for thresholds that are missing, non-finite or out of range."""
+def validate_filter_thresholds(**thresholds: Any) -> list[str]:
+    """Return validation errors for finite numeric filtering thresholds."""
     errors = []
     for name, value in thresholds.items():
         if name not in THRESHOLD_RANGES:
@@ -165,7 +106,7 @@ def validate_filter_thresholds(**thresholds):
         except (TypeError, ValueError):
             errors.append(f"{name} must be a number, got {value!r}.")
             continue
-        if number != number or number in (float("inf"), float("-inf")):
+        if not np.isfinite(number):
             errors.append(f"{name} must be finite, got {value!r}.")
         elif not low <= number <= high:
             errors.append(f"{name} must be between {low} and {high}, got {value!r}.")
@@ -189,8 +130,6 @@ def preview_filter_impact(
     strictly below max_mt_percentage. `max_mt_percentage=None`, or a missing
     obs['pct_counts_mt'], skips the mitochondrial step (reported as None).
     """
-    from scipy import sparse
-
     X = adata.X
     detected = (X > 0).tocsr() if sparse.issparse(X) else (np.asarray(X) > 0)
     n_genes = np.asarray(detected.sum(axis=1)).ravel()
@@ -309,8 +248,6 @@ def data_filtering(adata,
                 + ". Load the dataset with the Xenium technology selected."
             )
         
-        print(availability)
-
     report = []
 
     before = adata.shape

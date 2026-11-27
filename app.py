@@ -1,3 +1,5 @@
+"""Streamlit entry point for the BioWorkbench analysis workflow."""
+
 import base64
 from pathlib import Path
 import streamlit as st
@@ -89,11 +91,11 @@ st.markdown(
 )
 
 
-def app_header():
+def app_header() -> None:
+    """Render the project logo as an embedded, responsive header image."""
     logo_path = Path(__file__).parent / "docs" / "images" / "bioworkbench-logo.png"
 
-    with open(logo_path, "rb") as f:
-        logo_base64 = base64.b64encode(f.read()).decode()
+    logo_base64 = base64.b64encode(logo_path.read_bytes()).decode("ascii")
 
     st.markdown(
         f"""
@@ -106,6 +108,7 @@ def app_header():
         """,
         unsafe_allow_html=True,
     )
+
 
 app_header()
 

@@ -2,7 +2,6 @@ import numpy as np
 import pandas as pd
 import scanpy as sc
 import seaborn as sns
-import squidpy as sq
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
@@ -12,18 +11,7 @@ WIDE_FIGSIZE = (18, 6)
 
 
 def highest_expressed_genes(adata: sc.AnnData, n_top_genes: int = 10) -> plt.Figure:
-    """
-    Plot the highest expressed genes in an AnnData object.
-
-    Parameters:
-    - adata: sc.AnnData
-        The AnnData object containing gene expression data.
-    - n_top_genes: int, optional
-        Number of top expressed genes to display. Default is 10.
-    Returns:
-    - fig: plt.Figure
-        The matplotlib figure object containing the plot.
-    """
+    """Plot the genes with the highest mean expression."""
 
     fig, ax = plt.subplots(figsize=SINGLE_FIGSIZE)
 
@@ -36,35 +24,23 @@ def highest_expressed_genes(adata: sc.AnnData, n_top_genes: int = 10) -> plt.Fig
 
     return fig
 
+
 def plot_qc_metrics(
     adata: sc.AnnData,
     is_spatial: bool = False,
     platform: str = None,
 ) -> plt.Figure:
-    """
-    Plot quality control metrics for an AnnData object.
+    """Plot the QC metrics available for the selected modality."""
+    platform_name = platform.lower() if platform else ""
 
-    Parameters
-    ----------
-    adata : sc.AnnData
-        The AnnData object containing gene expression data.
-    is_spatial : bool
-        Whether the data are spatial transcriptomics data.
-
-    Returns
-    -------
-    plt.Figure
-        The matplotlib figure containing the QC metrics plots.
-    """
-
-    if is_spatial and platform is not None and platform.lower() == "xenium":
+    if is_spatial and platform_name == "xenium":
         fig, axs = plt.subplots(1, 3, figsize=WIDE_FIGSIZE)
-        
+
         axs[0].set_title("Total transcripts per cell")
-        sns.histplot(adata.obs["log1p_total_counts"], kde=False, ax=axs[0])
+        sns.histplot(_log1p_metric(adata, "total_counts"), ax=axs[0])
 
         axs[1].set_title("Unique transcripts per cell")
-        sns.histplot(adata.obs["log1p_n_genes_by_counts"], kde=False, ax=axs[1])
+        sns.histplot(_log1p_metric(adata, "n_genes_by_counts"), ax=axs[1])
 
         axs[2].set_title("Negative-control percentages")
         sns.histplot(
@@ -85,59 +61,57 @@ def plot_qc_metrics(
         fig.tight_layout()
         return fig
 
-    if is_spatial and platform is not None and "visium" not in platform.lower():
+    if is_spatial and "visium" not in platform_name:
         fig, axs = plt.subplots(1, 3, figsize=WIDE_FIGSIZE)
 
         axs[0].set_title("Total transcripts per cell")
-        sns.histplot(
-            adata.obs["log1p_total_counts"],
-            kde=False,
-            ax=axs[0],
-        )
+        sns.histplot(_log1p_metric(adata, "total_counts"), ax=axs[0])
 
         axs[1].set_title("Unique transcripts per cell")
-        sns.histplot(
-            adata.obs["log1p_n_genes_by_counts"],
-            kde=False,
-            ax=axs[1],
-        )
-
-        # axs[2].set_title("Transcripts per FOV")
-        # transcripts_per_fov = (
-        #     adata.obs.groupby("fov")["total_counts"].sum()
-        # )
-        # sns.histplot(
-        #     transcripts_per_fov,
-        #     kde=False,
-        #     ax=axs[2],
-        # )
+        sns.histplot(_log1p_metric(adata, "n_genes_by_counts"), ax=axs[1])
 
         axs[2].set_title("Volume of segmented cells")
-        sns.histplot(
-            adata.obs["volume"],
-            kde=False,
-            ax=axs[2],
-        )
+        sns.histplot(adata.obs["volume"], ax=axs[2])
 
         fig.tight_layout()
         return fig
 
     # Non-spatial QC
-    sc.pl.violin(
-        adata,
-        ["log1p_n_genes_by_counts", "log1p_total_counts", "pct_counts_mt"],
-        jitter=0.4,
-        multi_panel=True,
-        show=False,
+    metrics = pd.DataFrame(
+        {
+            "log1p_n_genes_by_counts": _log1p_metric(
+                adata, "n_genes_by_counts"
+            ),
+            "log1p_total_counts": _log1p_metric(adata, "total_counts"),
+        }
     )
+    if "pct_counts_mt" in adata.obs:
+        metrics["pct_counts_mt"] = adata.obs["pct_counts_mt"].to_numpy()
 
-    fig = plt.gcf()
-    fig.set_size_inches(*WIDE_FIGSIZE)
+    fig, axes = plt.subplots(
+        1, len(metrics.columns), figsize=WIDE_FIGSIZE, squeeze=False
+    )
+    for ax, column in zip(axes[0], metrics.columns):
+        sns.violinplot(data=metrics, y=column, ax=ax)
+        ax.set_xlabel("")
+        ax.set_title(column.replace("_", " ").title())
+
     fig.tight_layout()
     return fig
 
 
-def qc_summary(adata):
+def _log1p_metric(adata: sc.AnnData, column: str) -> np.ndarray:
+    """Return a precomputed or derived log1p QC metric."""
+    transformed = f"log1p_{column}"
+    if transformed in adata.obs:
+        return adata.obs[transformed].to_numpy(dtype=float)
+    if column not in adata.obs:
+        raise ValueError(f"QC metric {column!r} is unavailable.")
+    return np.log1p(adata.obs[column].to_numpy(dtype=float))
+
+
+def qc_summary(adata: sc.AnnData) -> dict[str, float | int]:
+    """Return compact descriptive statistics for counts and gene detection."""
     n_genes = adata.obs["n_genes_by_counts"]
     total_counts = adata.obs["total_counts"]
 
@@ -149,9 +123,16 @@ def qc_summary(adata):
         "mean_counts": total_counts.mean(),
     }
 
-# -----------------------------------------------------------------------------
-# Visualization helpers
-# -----------------------------------------------------------------------------
+
+def _is_categorical(values: pd.Series) -> bool:
+    """Return whether a series should be plotted as discrete groups."""
+    return (
+        isinstance(values.dtype, pd.CategoricalDtype)
+        or pd.api.types.is_object_dtype(values)
+        or pd.api.types.is_string_dtype(values)
+        or pd.api.types.is_bool_dtype(values)
+    )
+
 
 def plot_pca(
     adata: sc.AnnData,
@@ -163,14 +144,7 @@ def plot_pca(
 
     values = adata.obs[color_by]
 
-    # -------------------------------------------------------------------------
-    # Categorical data
-    # -------------------------------------------------------------------------
-
-    if (
-        values.dtype.name == "category"
-        or values.dtype == object
-    ):
+    if _is_categorical(values):
         groups = values.astype(str)
 
         palette = sns.color_palette(
@@ -264,12 +238,7 @@ def plot_spatial(
 
         values = adata.obs[variable]
 
-        # Categorical
-        if (
-            pd.api.types.is_categorical_dtype(values)
-            or pd.api.types.is_object_dtype(values)
-            or pd.api.types.is_bool_dtype(values)
-        ):
+        if _is_categorical(values):
             categories = values.astype("category")
             category_names = list(categories.cat.categories)
             n_categories = len(category_names)
@@ -376,12 +345,7 @@ def plot_umap(
 
     values = adata.obs[color_by]
 
-    # Categorical variable
-    if (
-        pd.api.types.is_categorical_dtype(values)
-        or pd.api.types.is_object_dtype(values)
-        or pd.api.types.is_bool_dtype(values)
-    ):
+    if _is_categorical(values):
         categories = values.astype("category")
         category_names = categories.cat.categories
         n_categories = len(category_names)

@@ -5,6 +5,7 @@ import yaml
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -22,7 +23,6 @@ from src.plotting import (
     plot_qc_metrics,
     qc_summary,
     plot_spatial,
-    plot_spatial_genes
 )
 from src.session_bundle import load_session_bundle
 
@@ -66,18 +66,8 @@ if "spatial_technology" not in st.session_state:
 # ============================================================
 
 def get_base_adata():
-    """ Return the raw AnnData object if available, otherwise None. """
-    adatas = st.session_state.get("adatas")
-
-    if not isinstance(adatas, dict):
-        return None
-
-    raw = adatas.get("raw")
-
-    if raw is not None:
-        return raw
-
-    return None
+    """Return the raw AnnData object when one has been loaded."""
+    return get_adata("raw")
 
 
 def get_adata(key: str):
@@ -115,12 +105,15 @@ def clear_downstream_results():
     st.session_state["module_score"] = []
 
 
+@st.cache_data
 def load_filtering_config():
-    with open(CONFIG_PATH, "r") as f:
-        return yaml.safe_load(f)
+    """Load modality defaults from the repository configuration."""
+    with CONFIG_PATH.open("r", encoding="utf-8") as stream:
+        return yaml.safe_load(stream)
 
 
 def get_filtering_config(dataset_type, technology=None):
+    """Return filtering defaults for a dataset type and optional technology."""
     config = load_filtering_config()
 
     if dataset_type == "single_cell":
@@ -144,6 +137,72 @@ def get_saved_number(name, fallback, minimum, maximum, *, integer=False):
 
     value = min(max(value, minimum), maximum)
     return int(value) if integer else float(value)
+
+
+def get_bool_obs_column(adata, column):
+    """Return an observation column as boolean, or ``None`` if it is absent."""
+    if adata is None or column not in adata.obs.columns:
+        return None
+
+    values = adata.obs[column]
+    if pd.api.types.is_bool_dtype(values):
+        return values
+    if pd.api.types.is_integer_dtype(values):
+        unique_values = values.dropna().unique()
+        if all(value in (0, 1) for value in unique_values):
+            return values.fillna(0).astype(bool)
+
+    raise TypeError(
+        f"{column!r} must contain boolean or numeric 0/1 values; "
+        f"got dtype {values.dtype} with values "
+        f"{values.dropna().unique()[:10]}"
+    )
+
+
+def create_percentage_bar(values, labels, total_label, colors, counts):
+    """Build a horizontal 100% stacked bar from aligned counts and labels."""
+    if not (len(values) == len(labels) == len(colors) == len(counts)):
+        raise ValueError(
+            "values, labels, colors, and counts must have the same length."
+        )
+
+    total = sum(values)
+    if total <= 0:
+        raise ValueError("Cannot create a percentage bar with a total of zero.")
+
+    fig = go.Figure()
+    for value, label, color, count in zip(values, labels, colors, counts):
+        fig.add_trace(
+            go.Bar(
+                x=[value / total * 100],
+                y=[total_label],
+                orientation="h",
+                name=label,
+                width=0.35,
+                customdata=[[count]],
+                hovertemplate=f"{label}: %{{customdata[0]:,}}<extra></extra>",
+                marker_color=color,
+            )
+        )
+
+    fig.update_layout(
+        barmode="stack",
+        height=100,
+        template="plotly_white",
+        xaxis=dict(
+            range=[0, 100],
+            title=(
+                "Percentage of spots (%)"
+                if total_label == "Spots"
+                else "Percentage of cells (%)"
+            ),
+            ticksuffix="%",
+        ),
+        yaxis=dict(showticklabels=False),
+        margin=dict(l=10, r=10, t=5, b=40),
+        showlegend=False,
+    )
+    return fig
 
 
 # ============================================================
@@ -283,18 +342,6 @@ with st.sidebar:
         max_upload_size = 500
     )
 
-    # cells_file = st.file_uploader(
-    #     "Upload your cells CSV file",
-    #     type=["csv"],
-    #     key="cells_uploader",
-    # )
-
-    # genes_file = st.file_uploader(
-    #     "Upload your genes CSV file",
-    #     type=["csv"],
-    #     key="genes_uploader",
-    # )
-
     # --------------------------------------------------------
     # Load uploaded files
     # --------------------------------------------------------
@@ -375,20 +422,6 @@ with st.sidebar:
                         f"{type(e).__name__}: {e}"
                     )
                     st.code(traceback.format_exc())
-
-    # if cells_file is not None:
-    #     try:
-    #         st.session_state.cells = pd.read_csv(cells_file)
-    #     except Exception as e:
-    #         st.error(f"Error reading cells CSV: {e}")
-    #         st.session_state.cells = None
-
-    # if genes_file is not None:
-    #     try:
-    #         st.session_state.genes = pd.read_csv(genes_file)
-    #     except Exception as e:
-    #         st.error(f"Error reading genes CSV: {e}")
-    #         st.session_state.genes = None
 
     # --------------------------------------------------------
     # Filter controls
@@ -1121,137 +1154,6 @@ elif selected == "QC Metrics":
 # ============================================================
 
 elif selected == "Statistics":
-
-    # --------------------------------------------------------
-    # Helpers
-    # --------------------------------------------------------
-
-    def get_bool_obs_column(adata, column):
-        """
-        Return an obs column as boolean.
-
-        Supports:
-        - actual boolean columns
-        - numeric 0/1 columns
-
-        Returns None if the column does not exist.
-
-        Raises TypeError for unexpected data types so that
-        invalid prediction columns are not silently converted.
-        """
-        if adata is None or column not in adata.obs.columns:
-            return None
-
-        values = adata.obs[column]
-
-        # Already boolean
-        if values.dtype == bool:
-            return values
-
-        # Numeric 0/1
-        if values.dtype.kind in "biu":
-            unique_values = values.dropna().unique()
-
-            if all(value in (0, 1) for value in unique_values):
-                return values.fillna(0).astype(bool)
-
-        raise TypeError(
-            f"{column!r} must contain boolean or numeric 0/1 values; "
-            f"got dtype {values.dtype} with values "
-            f"{values.dropna().unique()[:10]}"
-        )
-
-
-    def create_percentage_bar(
-        values,
-        labels,
-        total_label,
-        colors,
-        counts,
-    ):
-        """
-        Create a stacked horizontal percentage bar chart.
-
-        `values` contains the counts used to calculate percentages.
-        `counts` contains the counts displayed in the hover text.
-        """
-
-        if not (
-            len(values)
-            == len(labels)
-            == len(colors)
-            == len(counts)
-        ):
-            raise ValueError(
-                "values, labels, colors, and counts must have "
-                "the same length."
-            )
-
-        total = sum(values)
-
-        if total <= 0:
-            raise ValueError(
-                "Cannot create a percentage bar with a total of zero."
-            )
-
-        percentages = [
-            value / total * 100
-            for value in values
-        ]
-
-        fig = go.Figure()
-
-        for percentage, label, color, count in zip(
-            percentages,
-            labels,
-            colors,
-            counts,
-        ):
-            fig.add_trace(
-                go.Bar(
-                    x=[percentage],
-                    y=[total_label],
-                    orientation="h",
-                    name=label,
-                    width=0.35,
-                    customdata=[[count]],
-                    hovertemplate=(
-                        f"{label}: "
-                        "%{customdata[0]:,}"
-                        "<extra></extra>"
-                    ),
-                    marker_color=color,
-                )
-            )
-
-        fig.update_layout(
-            barmode="stack",
-            height=100,
-            template="plotly_white",
-            xaxis=dict(
-                range=[0, 100],
-                title=(
-                    "Percentage of spots (%)"
-                    if total_label == "Spots"
-                    else "Percentage of cells (%)"
-                ),
-                ticksuffix="%",
-            ),
-            yaxis=dict(
-                showticklabels=False,
-            ),
-            margin=dict(
-                l=10,
-                r=10,
-                t=5,
-                b=40,
-            ),
-            showlegend=False,
-        )
-
-        return fig
-
-
     # --------------------------------------------------------
     # Prediction statistics
     # --------------------------------------------------------

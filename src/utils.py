@@ -84,84 +84,98 @@ def qc_metric_availability(adata: sc.AnnData, modality: str) -> dict[str, list[s
     }
 
 
-def load_data(filepath: str, 
-            cell_columns: list[str] = None, 
-            genes: list[str] = None,
-            is_spatial: bool = False,
-            platform: str = None) -> dict[str, sc.AnnData]:
-    """
-    Load a dataset from a file and return a dictionary of AnnData objects.
+def load_data(
+    filepath: str,
+    cell_columns: list[str] | None = None,
+    genes: list[str] | None = None,
+    is_spatial: bool = False,
+    platform: str | None = None,
+) -> dict[str, sc.AnnData | None]:
+    """Load and prepare an AnnData file, optionally with an in-memory subset.
 
-    Parameters:
-    - filepath: str
-        The path to the file to load.
-    - cell_columns: list[str], optional
-        A list of column names to use as cell metadata. If None, all columns will be used.
-    - genes: list[str], optional
-        A list of column names to use as gene metadata. If None, all columns will be used.
-    - is_spatial: bool, optional
-        Whether the dataset is spatial. If True, the function will attempt to load spatial data.
+    The original object is read in backed mode only when a subset is requested,
+    avoiding a full duplicate in memory. The selected object is validated and
+    receives modality-appropriate QC fields plus a ``raw`` layer containing its
+    unmodified expression matrix.
+
+    Args:
+        filepath: Path to a supported expression-data file.
+        cell_columns: Observation names to retain in ``subset``.
+        genes: Gene names to retain in ``subset``.
+        is_spatial: Whether to use spatial validation and QC.
+        platform: Spatial platform name used to select validation rules.
 
     Returns:
-    - data: dict[str, sc.AnnData]
-        A dictionary containing the loaded data.
+        A mapping with the full ``raw`` object and the optional ``subset``.
     """
-    
-    sdata = None
+    subset_requested = cell_columns is not None or genes is not None
+    adata = sc.read(filepath, backed="r") if subset_requested else sc.read(filepath)
+    subset = None
 
-    if genes is None and cell_columns is None:
-        adata = sc.read(filepath)
-        if is_spatial:
-            if platform is not None and platform.lower() == "merfish":
-                validate_merfish_adata(adata)
-                _calculate_qc_metrics(adata, is_spatial=is_spatial)
-                _add_merfish_qc(adata)
-            elif platform is not None and "visium" in platform.lower():
-                validate_visium_hd_adata(adata)
-                _calculate_qc_metrics(adata, is_spatial=False)
-                _add_visium_center_columns(adata)
-            elif platform is not None and platform.lower() == "xenium":
-                validate_xenium_adata(adata)
-                control_total_counts = (
-                    adata.obs["total_counts"].to_numpy(
-                        dtype=np.float64, copy=True
-                    )
-                    if "total_counts" in adata.obs
-                    else np.asarray(adata.X.sum(axis=1)).ravel().astype(
-                        np.float64, copy=True
-                    )
-                )
-                if "feature_types" in adata.var:
-                    gene_expression = (
-                        adata.var["feature_types"]
-                        .astype(str)
-                        .str.strip()
-                        .eq("Gene Expression")
-                    )
-                    if not gene_expression.any():
-                        raise ValueError(
-                            "Xenium data contains no Gene Expression features."
-                        )
-                    adata = adata[:, gene_expression].copy()
-                _calculate_qc_metrics(adata, is_spatial=True)
-                _add_xenium_spatial(adata)
-                _add_xenium_qc(
-                    adata, control_total_counts=control_total_counts
-                )
-    # else:
-    #     adata = sc.read(filepath, backed='r')
-    #     obs_index = slice(None) if cell_columns is None else cell_columns
-    #     var_index = slice(None) if genes is None else genes
-    #     sdata = adata[obs_index, var_index].to_memory()
-    #     if is_spatial:
-    #         validate_spatial_adata(sdata, platform=platform)
-    #     _calculate_qc_metrics(sdata, is_spatial=is_spatial)
-    #     sdata.layers['raw'] = sdata.X.copy()
-    #     if platform is not None and platform.lower() == "merfish":
-    #         _add_merfish_qc(sdata)
-    
-    return {'raw': adata, 'subset': sdata}
+    if subset_requested:
+        obs_index = slice(None) if cell_columns is None else cell_columns
+        var_index = slice(None) if genes is None else genes
+        subset = _prepare_adata(
+            adata[obs_index, var_index].to_memory(),
+            is_spatial=is_spatial,
+            platform=platform,
+        )
+        return {"raw": adata, "subset": subset}
 
+    adata = _prepare_adata(adata, is_spatial=is_spatial, platform=platform)
+    return {"raw": adata, "subset": None}
+
+
+def _prepare_adata(
+    adata: sc.AnnData,
+    *,
+    is_spatial: bool,
+    platform: str | None,
+) -> sc.AnnData:
+    """Validate ``adata`` and add QC fields for the selected modality."""
+    modality = platform.lower() if platform else ""
+
+    if not is_spatial:
+        _calculate_qc_metrics(adata)
+    elif "visium" in modality:
+        validate_visium_hd_adata(adata)
+        _calculate_qc_metrics(adata)
+        _add_visium_center_columns(adata)
+    elif modality == "xenium":
+        adata = _prepare_xenium_adata(adata)
+    else:
+        validate_merfish_adata(adata)
+        _calculate_qc_metrics(adata, is_spatial=True)
+        _add_merfish_qc(adata)
+
+    adata.layers["raw"] = adata.X.copy()
+    return adata
+
+
+def _prepare_xenium_adata(adata: sc.AnnData) -> sc.AnnData:
+    """Validate and return Xenium data with standardized fields."""
+    validate_xenium_adata(adata)
+    control_total_counts = (
+        adata.obs["total_counts"].to_numpy(dtype=np.float64, copy=True)
+        if "total_counts" in adata.obs
+        else np.asarray(adata.X.sum(axis=1)).ravel().astype(np.float64, copy=True)
+    )
+
+    prepared = adata
+    if "feature_types" in adata.var:
+        gene_expression = (
+            adata.var["feature_types"].astype(str).str.strip().eq("Gene Expression")
+        )
+        if not gene_expression.any():
+            raise ValueError("Xenium data contains no Gene Expression features.")
+        if not gene_expression.all():
+            prepared = adata[:, gene_expression].copy()
+
+    _calculate_qc_metrics(prepared, is_spatial=True)
+    _add_xenium_spatial(prepared)
+    _add_xenium_qc(prepared, control_total_counts=control_total_counts)
+
+    return prepared
 
 
 def _validate_identifiers(names: pd.Index, label: str) -> None:
@@ -524,6 +538,11 @@ def validate_merfish_adata(adata: sc.AnnData) -> None:
         raise ValueError("All cells have zero total counts.")
 
 
+def validate_spatial_adata(adata: sc.AnnData) -> None:
+    """Validate a MERFISH dataset using the legacy public function name."""
+    validate_merfish_adata(adata)
+
+
 def _add_merfish_qc(adata: sc.AnnData) -> None:
     """Add blank-count QC columns and the spatial embedding to a validated dataset."""
 
@@ -620,69 +639,10 @@ def _add_xenium_qc(
         / adata.obs["cell_area"].to_numpy(dtype=np.float64)
     )
 
-# def load_data(
-#     filepath: str,
-#     cell_columns: list[str] | None = None,
-#     genes: list[str] | None = None,
-#     is_spatial: bool = False,
-# ) -> dict[str, sc.AnnData | None]:
-#     """
-#     Load an AnnData dataset and optionally create an in-memory subset.
-
-#     Returns
-#     -------
-#     dict
-#         {
-#             "raw": original AnnData,
-#             "subset": selected AnnData or None
-#         }
-#     """
-
-#     # Use backed mode for the original dataset
-#     adata = sc.read(
-#         filepath,
-#         backed="r",
-#     )
-
-#     subset = None
-
-#     # Create subset only when requested
-#     if cell_columns is not None or genes is not None:
-
-#         obs_indices = cell_columns if cell_columns is not None else slice(None)
-#         var_indices = genes if genes is not None else slice(None)
-
-#         subset = adata[obs_indices, var_indices].copy()
-
-#         _prepare_adata(
-#             subset,
-#             is_spatial=is_spatial,
-#         )
-
-#     else:
-#         # If no subset was requested, prepare the loaded dataset
-#         # only if you actually want to modify the raw object.
-#         _prepare_adata(
-#             adata,
-#             is_spatial=is_spatial,
-#         )
-
-#     return {
-#         "raw": adata,
-#         "subset": subset,
-#     }
-
-
-def _calculate_qc_metrics(adata, is_spatial=False):
-    """
-    Calculate QC metrics for an AnnData object.
-
-    For spatial/MERFISH data, calculate the standard cell/spot
-    metrics without top-N gene percentages.
-
-    For single-cell data, calculate additional QC metrics based
-    on available gene annotations.
-    """
+def _calculate_qc_metrics(
+    adata: sc.AnnData, is_spatial: bool = False
+) -> None:
+    """Calculate modality-appropriate QC metrics in place."""
 
     if is_spatial:
         sc.pp.calculate_qc_metrics(
@@ -693,15 +653,9 @@ def _calculate_qc_metrics(adata, is_spatial=False):
         )
         return
 
-    # --------------------------------------------------------
-    # Single-cell QC
-    # --------------------------------------------------------
-
-    # mitochondrial genes, "MT-" for human, "Mt-" for mouse
+    # Human and mouse mitochondrial and ribosomal gene conventions.
     adata.var["mt"] = adata.var_names.str.startswith(("MT-", "Mt-"))
-    # ribosomal genes
     adata.var["ribo"] = adata.var_names.str.startswith(("RPS", "RPL"))
-    # hemoglobin genes
     adata.var["hb"] = adata.var_names.str.contains("^HB[^(P)]")
     sc.pp.calculate_qc_metrics(
         adata,
@@ -797,13 +751,28 @@ def get_spatially_variable_genes(
     if adata.n_obs < 3:
         raise ValueError("At least 3 observations are required.")
 
-    if "spatial" not in adata.obsm:
-        raise ValueError(
-            "Spatial coordinates not found in adata.obsm['spatial']."
-        )
-
     if adata.n_vars == 0:
         return []
+
+    if "spatial" not in adata.obsm:
+        genes = ~adata.var_names.astype(str).str.startswith("Blank-")
+        if not genes.any():
+            return []
+        sc.pp.highly_variable_genes(
+            adata,
+            flavor="seurat_v3",
+            n_top_genes=n_top_genes,
+            subset=False,
+            inplace=True,
+        )
+        return [
+            gene
+            for gene, selected in zip(
+                adata.var_names,
+                adata.var["highly_variable"].to_numpy(dtype=bool),
+            )
+            if selected and not str(gene).startswith("Blank-")
+        ][:n_top_genes]
 
     # Build the spatial graph if it doesn't already exist.
     if "spatial_connectivities" not in adata.obsp:
@@ -842,46 +811,3 @@ def get_spatially_variable_genes(
     results = results.loc[results["I"] > 0]
 
     return results.index[:n_top_genes].astype(str).tolist()
-
-
-# def _prepare_adata(
-#     adata: sc.AnnData,
-#     is_spatial: bool = False,
-# ) -> sc.AnnData:
-
-#     _calculate_qc_metrics(
-#         adata,
-#         is_spatial=is_spatial,
-#     )
-
-#     adata.layers["raw"] = adata.X.copy()
-
-#     if is_spatial:
-
-#         # Blank genes
-#         blank_genes = adata.var_names[
-#             adata.var_names.str.startswith("Blank-")
-#         ].tolist()
-
-#         if blank_genes:
-#             blank_counts = np.asarray(
-#                 adata[:, blank_genes].X.sum(axis=1)
-#             ).ravel()
-
-#             adata.obs["blank_counts"] = blank_counts
-
-#             adata.obs["pct_counts_blank"] = (
-#                 adata.obs["blank_counts"]
-#                 / adata.obs["total_counts"]
-#             ) * 100
-#         else:
-#             adata.obs["blank_counts"] = 0
-#             adata.obs["pct_counts_blank"] = 0.0
-
-#         # Spatial coordinates
-#         if {"center_x", "center_y"}.issubset(adata.obs.columns):
-#             adata.obsm["spatial"] = adata.obs[
-#                 ["center_x", "center_y"]
-#             ].to_numpy()
-
-#     return adata

@@ -21,7 +21,7 @@ div[data-testid="stPlotlyChart"] .plot-container {
 QC_COLUMNS = ("total_counts", "n_genes_by_counts", "pct_counts_mt", "volume")
 
 
-def categorical_palette(n: int) -> list:
+def categorical_palette(n: int) -> list[str]:
     """Hex colors for `n` categories, with the palette chosen by category count.
 
     n < 5: Accent, n < 9: Dark2, n < 11: tab10, n < 21: tab20. Above that the
@@ -55,6 +55,7 @@ def categorical_palette(n: int) -> list:
 
 
 def is_categorical(values: pd.Series) -> bool:
+    """Return whether an observation column represents discrete groups."""
     return (
         isinstance(values.dtype, pd.CategoricalDtype)
         or pd.api.types.is_object_dtype(values)
@@ -94,7 +95,7 @@ def gene_expression(adata, gene: str) -> np.ndarray:
     return np.asarray(values).ravel()
 
 
-def _axis_labels(basis: str) -> tuple:
+def _axis_labels(basis: str) -> tuple[str, str]:
     return {
         "umap": ("UMAP 1", "UMAP 2"),
         "pca": ("PC1", "PC2"),
@@ -131,12 +132,12 @@ def interactive_plot(
 
     coords = get_coordinates(adata, basis)
     n = len(coords)
-    size = point_size if point_size is not None else (2 if n > 50_000 else 4 if n > 5_000 else 6)
+    default_size = 2 if n > 50_000 else 4 if n > 5_000 else 6
+    size = point_size if point_size is not None else default_size
     positions = np.arange(n)
     xlabel, ylabel = _axis_labels(basis)
 
     fig = go.Figure()
-    hover = "%{customdata[1]}<extra></extra>"
     names = adata.obs_names.to_numpy()
 
     if gene is not None:

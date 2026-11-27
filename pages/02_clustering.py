@@ -7,8 +7,15 @@ import streamlit as st
 if "is_spatial" not in st.session_state:
     st.session_state["is_spatial"] = False
 
-from src.clustering import compute_elbow, run_clustering, run_pca, identify_marker_genes, identify_spatial_domains, run_spatially_variable_genes, RANDOM_STATE
-from src.interactive import render_interactive, render_hvg, render_svg
+from src.clustering import (
+    RANDOM_STATE,
+    compute_elbow,
+    identify_marker_genes,
+    identify_spatial_domains,
+    run_clustering,
+    run_pca,
+)
+from src.interactive import render_interactive
 from src.utils import color_options
 
 
@@ -17,6 +24,17 @@ from src.utils import color_options
 # -----------------------------------------------------------------------------
 
 alpha = 0.2
+
+
+def format_pvalue(value):
+    """Format marker-gene p-values compactly for the results table."""
+    if pd.isna(value):
+        return "—"
+    if value == 0:
+        return "<1e-300"
+    if value < 0.001:
+        return f"{value:.2e}"
+    return f"{value:.4f}"
 
 
 with st.sidebar:
@@ -270,9 +288,6 @@ if "X_pca" in adata.obsm or "X_umap" in adata.obsm:
                 st.info("Run UMAP Clustering and Spatial Domain analysis first.")
             else:
                 st.subheader("Spatial")
-                # st.caption(
-                #     "Spatial domains are obtained from a joint expression/spatial graph, not validated biological compartments."
-                # )
                 color_by = st.selectbox(
                     "Color cells by",
                     options=color_options(adata),
@@ -282,21 +297,7 @@ if "X_pca" in adata.obsm or "X_umap" in adata.obsm:
             
                 render_interactive(adata, "spatial", key="spatial", color_by=color_by)
 
-            # st.dataframe(
-            #     domain_counts,
-            #     use_container_width=True,
-            # )
-
-# -----------------------------------------------------------------------------
-# Highly variable genes
-# -----------------------------------------------------------------------------
-
-# if "highly_variable" in adata.var:
-#     st.divider()
-#     st.subheader("Highly Variable Genes")
-#     render_hvg(adata, key="hvg")
-
-if 'cluster_label' in adata.obs:
+if "cluster_label" in adata.obs and "rank_genes_groups" not in adata.uns:
     adata = identify_marker_genes(adata, groupby="cluster_label")
 
 # -----------------------------------------------------------------------------
@@ -324,22 +325,6 @@ if "rank_genes_groups" in adata.uns:
         .head(10)
         .reset_index(drop=True)
     )
-
-    # -------------------------------------------------------------------------
-    # Format p-values
-    # -------------------------------------------------------------------------
-
-    def format_pvalue(value):
-        if pd.isna(value):
-            return "—"
-
-        if value == 0:
-            return "<1e-300"
-
-        if value < 0.001:
-            return f"{value:.2e}"
-
-        return f"{value:.4f}"
 
     top_markers["pvals_adj"] = (
         top_markers["pvals_adj"]

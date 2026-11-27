@@ -16,7 +16,7 @@ BioWorkbench was built for people who want to spend their time thinking about bi
 
 ## Why BioWorkbench?
 
-Scientists need better environments for exploring biological data, asking questions, and forming hypotheses. BioWorkbench aims to provide that environment: a place where researchers can quickly explore their data, investigate observations, and decide what is worth analyzing further
+Scientists need better environments for exploring biological data, asking questions, and forming hypotheses. BioWorkbench aims to provide a place where researchers can quickly inspect data, investigate observations, and decide what is worth analyzing further.
 
 Single-cell and spatial transcriptomics analyses often involve a combination of notebooks, scripts, visualization tools, and modality-specific workflows.
 
@@ -364,7 +364,7 @@ Spatial coordinates are standardized internally through:
 adata.obsm["spatial"]
 ```
 
-The MERFISH input must include `center_x` and `center_y` in `adata.obs`; blank-probe genes are identified by names beginning with `Blank-`. Spatial QC plots also use the cell `volume` metadata column.
+The MERFISH input must include `center_x` and `center_y` in `adata.obs`; blank-probe genes are identified by names beginning with `Blank-`. Spatial QC plots also use the cell `volume` metadata column. Blank percentages are defined as zero when a cell has no total counts.
 
 ### Visium HD input
 
@@ -516,7 +516,7 @@ Start the Streamlit application:
 streamlit run app.py --server.maxUploadSize=500
 ```
 
-The application will be available at `http://localhost:8501`. The upload widget currently limits individual `.h5ad` uploads to 500 MB. When changing the Streamlit server upload limit, note that the widget also has its own limit.
+The application will be available at `http://localhost:8501`. The example command sets Streamlit's upload limit to 500 MB; the upload widget also applies its own modality-specific limits.
 
 Upload an `.h5ad` dataset through the application to begin the analysis workflow.
 
@@ -570,9 +570,9 @@ Run a specific test:
 python -m pytest tests/<test_file>.py -k "<test_name>"
 ```
 
-The test suite validates reusable analysis workflows, dataset preparation and export, plotting behavior, and Streamlit application startup, including checks that workflow pages handle missing prerequisites. Tests use small synthetic datasets rather than large biological samples.
+The suite covers modality-specific validation and filtering, clustering, plotting, interactive statistics, session-bundle safety, and Streamlit page startup. It uses small synthetic datasets, so it is fast enough to run before and after computational refactors.
 
-When modifying computational functionality, corresponding tests should be added or updated where appropriate.
+Keep the reusable logic in `src/` covered independently of Streamlit. Add tests for behavior changes and edge cases rather than duplicating implementation details.
 
 ---
 
@@ -591,10 +591,13 @@ BioWorkbench/
 │   └── 05_download.py             # Parameter and AnnData export
 │
 ├── src/
-│   ├── filtering.py               # Filtering and doublet detection
+│   ├── __init__.py                # Package marker
 │   ├── clustering.py              # Clustering and spatial analysis
-│   ├── plotting.py                # Visualization functions
-│   └── utils.py                   # Data loading and shared utilities
+│   ├── filtering.py               # Modality-aware QC filtering
+│   ├── interactive.py             # Plotly views and selection statistics
+│   ├── plotting.py                # Matplotlib and Seaborn visualizations
+│   ├── session_bundle.py          # Validated .wkb import and export
+│   └── utils.py                   # Data loading, validation, and QC utilities
 │
 ├── config/
 │   └── params.yaml                # Analysis configuration
@@ -614,15 +617,14 @@ BioWorkbench/
 └── README.md
 ```
 
-The application interface is separated from the reusable computational layer.
+The application interface is separated from the reusable computational layer:
 
-This allows the analysis functions to evolve independently of Streamlit and makes them potentially reusable in:
+* `pages/` owns Streamlit widgets and session-state transitions.
+* `src/` owns validation, analysis, plotting, and serialization behavior.
+* `config/params.yaml` supplies UI defaults without embedding them throughout the pages.
+* `.wkb` bundles provide portable session state without Python object serialization.
 
-* Scripts
-* Notebooks
-* Pipelines
-* Automated workflows
-* Future interfaces
+This separation lets the analysis functions evolve independently of Streamlit and makes them reusable from scripts, notebooks, automated workflows, or future interfaces. Streamlit pages should call small computational functions rather than duplicate analysis logic.
 
 ---
 

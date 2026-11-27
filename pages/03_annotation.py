@@ -4,7 +4,6 @@ import celltypist
 import streamlit as st
 
 from celltypist import models
-from matplotlib import pyplot as plt
 
 from src.interactive import render_interactive
 
@@ -51,8 +50,6 @@ with st.sidebar:
         st.write(
             selected_model_info["description"]
         )
-    # st.session_state.params['model'] = selected_model
-        
     st.subheader("Custom Annotations")
 
     annotation_file = st.file_uploader(
@@ -132,9 +129,9 @@ if annotation_file is not None:
             custom_annotations
         )
 
-    except Exception as e:
+    except (json.JSONDecodeError, TypeError, UnicodeDecodeError, ValueError) as exc:
         st.error(
-            f"Failed to load custom annotations: {e}"
+            f"Failed to load custom annotations: {exc}"
         )
 
 

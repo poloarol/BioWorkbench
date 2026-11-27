@@ -1,3 +1,5 @@
+"""Portable, validated import and export of BioWorkbench session bundles."""
+
 import io
 import json
 import re
@@ -28,7 +30,11 @@ def create_session_bundle(
     adatas: dict[str, ad.AnnData],
     params: dict[str, object],
 ) -> bytes:
-    """Serialize selected AnnData objects and parameters as a .wkb archive."""
+    """Serialize AnnData objects and parameters as a portable ``.wkb`` ZIP.
+
+    AnnData objects are written through HDF5 before being added to the archive;
+    Python object serialization is never used.
+    """
     if not isinstance(adatas, dict) or not isinstance(params, dict):
         raise ValueError("AnnData objects and parameters must be dictionaries.")
 
@@ -205,7 +211,11 @@ def _validate_bundle(
 def load_session_bundle(
     source: bytes | bytearray | BinaryIO,
 ) -> tuple[dict[str, ad.AnnData], dict[str, object]]:
-    """Validate and load a BioWorkbench .wkb bundle without extracting paths."""
+    """Validate and load a BioWorkbench bundle without extracting archive paths.
+
+    Archive members, declared sizes, paths, and the HDF5 payloads are all
+    checked before any returned session state is made available.
+    """
     if isinstance(source, (bytes, bytearray)):
         source = io.BytesIO(source)
 
